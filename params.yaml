@@ -1,0 +1,147 @@
+# ---------------------------------------------------------------------------
+# cake_volume.py parameter file
+#
+# Every tunable of the pipeline lives here.  Any key you omit falls back to the
+# built-in default (which is exactly this file); an unknown key is an error, so
+# typos are caught.  Regenerate this file with:
+#     python cake_volume.py --dump-default-config > params.yaml
+#
+# Pipeline:  load -> segment (cake vs. white background) -> split touching
+# halves -> deskew each piece so its base is horizontal -> per-row width
+# profile r(z) -> scale from the known bottom radius -> V = sum(pi r^2 dz).
+# ---------------------------------------------------------------------------
+
+geometry:
+  bottom_radius: 30.0        # Radius of the cake base (= tin bottom radius). Sets the mm/px scale:
+                             #   mm_per_px = 2 * bottom_radius / (base width in pixels)
+  units: mm                  # Unit of bottom_radius: "mm" or "cm". Volume is always reported in cm^3 (= mL).
+
+image:
+  input_dir: pictures        # Folder searched when no image paths are given on the command line.
+  input_pattern: "*-CRUMB.*" # Glob (case-insensitive) selecting the images in input_dir: the cut-face photos.
+                             # Uncut ("CRUST") photos are not used for the volume analysis.
+  downscale: 1.0             # Resize factor applied before processing. 0.5 is ~4x faster with almost
+                             # the same result; pixel-size parameters below are scaled automatically.
+  apply_exif_rotation: true  # Honour the EXIF orientation tag so the cake base is at the bottom of the frame.
+                             # Set to false if your images are already upright and the tag is wrong.
+
+segmentation:
+  channel: saturation        # Image channel thresholded to separate cake from background:
+                             #   "saturation"     - HSV saturation; yellow/brown cake vs. white/grey studio bg (default)
+                             #   "inverted_value" - 255 - HSV value; use for a dark cake on a bright background
+  threshold: auto            # "auto" = Otsu's method, or an integer 0-255 to force a fixed threshold.
+                             # Raise it if background/shadow leaks into the mask, lower it if pale crumb is lost.
+  morph_kernel_px: 15        # Size (pixels, at full resolution) of the closing/opening kernel that fills
+                             # holes and removes speckle. ~0.4 % of image width works well.
+  min_area_fraction: 0.01    # Connected components smaller than this fraction of the image area are
+                             # discarded (crumbs, dust, shadow specks).
+
+split:
+  enabled: true              # Split two halves that touch each other into separate pieces.
+  smooth_window_px: 15       # Moving-average window applied to the column-height profile of the blob
+                             # before searching for the notch between the halves.
+  search_band: [0.25, 0.75]  # Look for the notch only inside this horizontal fraction of the blob,
+                             # so the sloping outer edges are never mistaken for a notch.
+  min_notch_ratio: 0.4       # Split only if the smallest column height in the band is below
+                             # min_notch_ratio * (largest column height). 1.0 = always split at the minimum.
+
+deskew:
+  enabled: true              # Rotate each piece so that its base (contact line with the table) is horizontal.
+  column_band: [0.2, 0.8]    # Fraction of the piece's columns (central part) whose lowest pixels are used to
+                             # fit the base line. Excludes the rounded corners.
+  max_angle_deg: 10          # If the fitted tilt exceeds this the fit is considered unreliable and no
+                             # rotation is applied (a warning is printed).
+
+profile:
+  base_width_ratio: 0.6      # The base row is the lowest row whose width is at least this fraction of the
+                             # maximum width. Rows below it (crumbs, shadow tails) are dropped.
+  base_rows_fraction: 0.02   # Fraction of the piece height, just above the base row, whose widths are
+                             # combined (median) into the base width used for scaling.
+  top_rows_fraction: 0.02    # Fraction of the piece height at the top used to report the top radius.
+  smooth_window_px: 0        # Moving-median window (pixels) applied to the width profile before integration.
+                             # 0 = off. Useful if the cut face is very ragged.
+  aggregate: mean            # How the per-piece volumes are combined into the reported value: "mean", "min"
+                             # or "max". A half that is turned so its side crust is visible next to the cut
+                             # face only ever looks *bigger*, so "min" is the safer choice for cut cakes.
+  base_model: auto           # How the base of a piece is located:
+                             #   "line"    - straight base line (cut face standing on the table, seen head-on)
+                             #   "ellipse" - the base is the front arc of an ellipse (uncut cake seen from a camera
+                             #               above cake level); base row = ellipse centre, camera tilt from b/a
+                             #   "auto"    - fit the ellipse and use it only if b/a >= ellipse_min_ratio (default)
+  base_band_fraction: 0.15   # Columns whose lowest pixel lies within this fraction of the piece height above the
+                             # lowest row are used for the ellipse fit.
+  ellipse_min_ratio: 0.08    # "auto": minimum fitted b/a (= sin of the camera tilt) to accept the ellipse model.
+                             # Cut faces give <= 0.04, uncut cakes shot from slightly above give >= 0.2.
+
+porosity:                    # --- cake_porosity.py: crumb-grain analysis of the cut faces ---
+  roi_fill_holes: true       # true: the crumb region follows the outer border of the piece (minus the margins
+                             # below) only. false: holes of the colour segmentation (dark cavities the
+                             # saturation threshold missed) are also cut out of the region - not recommended.
+  crust_margin_mm: 3.0       # Band along the outline of the cut face that is excluded (dark crust, cut edge).
+  base_margin_mm: 5.0        # Additional band above the base that is excluded (thick dark bottom crust).
+  flatten_sigma_mm: 5.0      # Gaussian scale of the illumination model divided out before thresholding.
+                             # Must be larger than the biggest cell you want to detect.
+  pre_smooth_mm: 0.1         # Gaussian smoothing of the flattened image before thresholding (suppresses
+                             # single-pixel crumb texture). 0 = off.
+  method: otsu               # Pore segmentation on the flattened image inside the crumb region:
+                             #   "otsu"     - global Otsu threshold (default, robust; finds the large cavities)
+                             #   "adaptive" - Gaussian adaptive threshold (adaptive_block_mm, adaptive_offset);
+                             #                finds fine cells but misses cavities larger than the block
+                             #   "combined" - union of otsu and adaptive
+                             #   "kmeans"   - 2-cluster k-means on intensity (similar to otsu)
+  adaptive_block_mm: 4.0     # adaptive only: size of the neighbourhood used for the local threshold.
+  adaptive_offset: 5         # adaptive only: a pixel is a pore if darker than (local mean - offset), 0-255 scale.
+  pore_open_px: 3            # Opening kernel (pixels, full resolution) removing speckle from the pore mask. 0 = off.
+  min_pore_area_mm2: 0.05    # Pores smaller than this are discarded.
+  split_touching: true       # Separate touching cells with a distance-transform watershed (recommended:
+                             # without it neighbouring cells merge into a few huge "pores").
+  watershed_min_distance_mm: 0.6  # Minimum distance between two cell centres for the watershed split; larger
+                             # values merge more, smaller values over-split elongated cells.
+  large_pore_mm: 3.0         # Equivalent diameter above which a pore is reported as "large" (tunnels/holes).
+  z_bin_mm: 5.0              # Height bin for the porosity-vs-height profile.
+  texture: true              # Also compute grey-level co-occurrence texture features (contrast, homogeneity,
+                             # energy) of the flattened crumb image, at texture_offset_mm pixel offset.
+  texture_offset_mm: 0.5
+  analyse_uncut: false       # Also analyse pieces whose base was fitted as an ellipse (uncut cake surfaces).
+                             # Normally false: only cut faces show the crumb.
+  mass_g: null               # Cake mass in g for the gravimetric void fraction  eps = 1 - (m/V)/solid_density.
+                             # A number (applies to every image) or a mapping {CF001: 61.2, CF002: 58.9, ...}
+                             # keyed by the image stem or by the stem before its first "-".  null = skip.
+  solid_density_g_cm3: 1.35  # Density of the pore-free crumb material (measure by pycnometry or adjust).
+
+crust:                       # --- cake_crust.py: crust colour (uncut photos) and crust thickness (cut faces) ---
+  surface_pattern: "*-CRUST.*"  # Photos of the uncut cake (surface colour, part A) in image.input_dir.
+  face_pattern: "*-CRUMB.*"     # Photos of the cut faces (crust thickness, part B). A surface photo is paired with
+                                # the face photo that shares the stem before the first "-" (CF001-CRUST <-> CF001-CRUMB)
+                                # so that its colour can be expressed as dE against that cake's crumb.
+  white_balance: background     # "background": scale the RGB channels so that the bright studio background becomes
+                                # neutral grey (removes the phone's auto white balance); "none": trust the camera.
+  background_target_L: 90       # With white_balance "background", also scale the exposure so that the background
+                                # reaches this L* (white paper ~ 90-95). Makes L*, BI and dE comparable between shots
+                                # with different exposure. null = keep the camera exposure (only neutralise the colour).
+  background_percentile: 90     # Brightness percentile of the background pixels used as the white reference.
+  surface_margin_mm: 2.0        # Band along the silhouette excluded from the surface colour statistics (edge blur).
+  surface_base_margin_mm: 5.0   # Rows just above the base excluded from the surface statistics (table shadow).
+  z_bin_mm: 5.0                 # Height bands for the browning-index profile of the surface.
+  dark_L_threshold: 45          # Surface pixels with L* below this count as "dark crust" (fraction reported).
+  thickness_max_mm: 8.0         # Deepest distance from the cut-face outline examined for the crust/crumb transition;
+                                # pixels deeper than this define the crumb reference colour.
+  thickness_step_mm: 0.1        # Depth resolution of the colour-vs-depth profile.
+  thickness_rule: midpoint      # How the crust/crumb boundary is read from the dE-vs-depth profile:
+                                #   "midpoint"  - depth at which dE (to crumb) falls below half of its outer-crust value
+                                #   "threshold" - deepest contiguous depth with L* < crust_L_max and dE > crust_dE_min
+                                #                 (bread values of Jusoh et al. 2009; recalibrate for cake)
+  crust_L_max: 62.3
+  crust_dE_min: 9.2
+  outer_band_mm: 1.5            # Depth range whose maximum dE defines the "outer crust" level for the midpoint rule.
+  top_normal_deg: 50            # Outline points whose outward normal is within this angle of "up" belong to the top
+                                # region; points within bottom_band_mm of the base to the bottom; the rest to the sides.
+  bottom_band_mm: 1.0
+
+output:
+  out_dir: results           # Directory for all outputs (created if missing). CLI --out-dir overrides.
+  save_overlay: true         # <image>_overlay.png: contours, base lines, scale bar and result text on the photo.
+  save_stages: true          # <image>_stage*.png: every intermediate result of the pipeline (for debugging/tuning).
+  save_profile_csv: true     # <image>_piece<i>_profile.csv: z_mm, r_mm per row.
+  save_json: true            # <image>_result.json with all numbers.
+  image_downscale: 0.25      # Resize factor for the saved overlay/stage images (keeps files small).
